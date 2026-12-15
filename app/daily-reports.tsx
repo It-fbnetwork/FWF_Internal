@@ -95,6 +95,7 @@ export default function DailyReports() {
       </form>
       <p id="status" role="status">{status}</p>
       <ul id="history" aria-label="File đã lưu">
+        {database && reports.length === 0 && <li>Chưa có báo cáo đã tải lên</li>}
         {reports.map((report) => (
           <li key={JSON.stringify([report.date, report.kind, report.name])}>
             <button className="report-download" type="button" onClick={() => downloadFile(report)}>{report.name}</button>

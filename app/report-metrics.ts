@@ -1,3 +1,4 @@
+import { channel, timestamp, type Fact, type Recipient } from "./report-rules";
 import { commissionHeader, dateKey, normalize, periods, type ReportPeriod } from "./report-classification";
 
 
@@ -15,8 +16,7 @@ export type Metrics = {
 };
 
 export const sourceNames = ["Sale Online", "Cửa hàng", "App"] as const;
-type Fact = { branch: string; day: string; source?: string; group?: string; status?: string; orders?: string[]; id?: string; revenue?: number };
-export type ReportMetrics = { onlineOrders?: ReadonlySet<string>; facts?: Fact[]; start?: string; end?: string; removed?: number; totals: Metrics; sources: Record<string, Metrics> };
+export type ReportMetrics = { coverage?: Map<string, number>; facts?: Fact[]; start?: string; end?: string; removed?: number; totals: Metrics; sources: Record<string, Metrics> };
 
 const fields: Record<keyof Metrics, string[]> = {
   absent: ["khong den"],
@@ -133,15 +133,8 @@ function readAppointments(rows: unknown[][]): ReportMetrics | undefined {
   return { totals: countAppointments(records), sources };
 }
 
-// Match full names including suffixes. Nguyễn Võ Bảo Trân1 belongs to Cửa hàng.
-const onlineTeam = new Set([
-  "Đào Thị Ngọc Giàu", "Đoàn Trương Hà Phương", "Hồ Phương Anh",
-  "Nguyễn Lý", "Nguyễn Võ Bảo Trân", "Võ Chí Tài",
-].map(normalize));
-
 export function commissionIndex(sheets: unknown[][][]) {
-  const orders = new Set<string>();
-  const online = new Set<string>();
+  const recipients = new Map<string, Recipient>();
   const days = new Set<string>();
   for (const rows of sheets) {
     const header = commissionHeader(rows);
@@ -152,16 +145,20 @@ export function commissionIndex(sheets: unknown[][][]) {
     // The first HOA HỒNG column is an employee subtotal.
     const amount = names.lastIndexOf("hoa hong");
     const date = names.indexOf("ngay");
+
     for (const row of rows.slice(header + 1)) {
       const day = dateKey(row[date]);
       if (day) days.add(day);
       const id = String(row[order] ?? "").trim().replace(/^#/, "");
-      if (!id || /^0+$/.test(id) || !normalize(row[employee]) || !(numeric(row[amount]) ?? 0)) continue;
-      orders.add(id);
-      if (onlineTeam.has(normalize(row[employee]))) online.add(id);
+      const value = numeric(row[amount]);
+      const name = String(row[employee] ?? "").trim();
+      if (!id || /^0+$/.test(id) || !name || value === undefined) continue;
+      const winner = recipients.get(id);
+      if (!winner || value > winner.amount) recipients.set(id, { employee: name, amount: value });
     }
+
   }
-  return { orders, online, days: [...days].sort() };
+  return { recipients, days: [...days].sort() };
 }
 
 export type ReportFilter = { branch: string; period: ReportPeriod; interval: string; group: string };
@@ -207,6 +204,10 @@ export function filterOptions(sheets: unknown[][][]) {
     const date = labels.indexOf(labels.includes("ngay dat lich") ? "ngay dat lich" : "ngay");
     const branch = labels.indexOf("co so");
     const group = labels.lastIndexOf("trang thai");
+    if (labels.includes("ma don hang")) {
+      groups.add("Khách mới");
+      groups.add("Khách cũ");
+    }
     for (const row of sheet.slice(header + 1)) {
       const key = dateKey(row[date]);
       if (!key || numeric(row[labels.indexOf("stt")]) === undefined) continue;
@@ -230,7 +231,7 @@ export function filterOptions(sheets: unknown[][][]) {
   };
 }
 
-function readFoxExport(sheet: unknown[][], filter: ReportFilter): ReportMetrics | undefined {
+function readFoxExport(sheet: unknown[][]): ReportMetrics | undefined {
   const headerIndex = sheet.findIndex((row) => {
     const labels = row.map(normalize);
     return labels.includes("stt") && labels.includes("co so") &&
@@ -241,89 +242,70 @@ function readFoxExport(sheet: unknown[][], filter: ReportFilter): ReportMetrics 
   const column = (label: string) => headers.indexOf(label);
   const appointments = column("ngay dat lich") >= 0;
   const dateIndex = column(appointments ? "ngay dat lich" : "ngay");
-  const rows = sheet.slice(headerIndex + 1).filter((row) => {
-    if (numeric(row[column("stt")]) === undefined) return false;
-    if (filter.branch && String(row[column("co so")] ?? "").trim() !== filter.branch) return false;
-    if (!filter.interval) return true;
-    const day = dateKey(row[dateIndex]);
-    return day && periodKey(day, filter.period) === filter.interval;
-  });
-  const dates = rows.map((row) => dateKey(row[dateIndex]));
-  if (!rows.length || dates.some((date) => !date)) return;
-  const sorted = [...dates].sort();
-  const range = { start: sorted[0], end: sorted.at(-1) };
-  if (!appointments) {
-
-    const payments = rows.map((row) => numeric(row[column("tm+ck+qt")]));
-    const ids = rows.map((row) => row[column("ma don hang")]);
-    if (ids.some((id) => !id) || new Set(ids).size !== rows.length ||
-        !payments.every((value) => value !== undefined)) return;
-    const facts = rows.map((row, i) => ({
-      branch: String(row[column("co so")]).trim(), day: dates[i]!, revenue: payments[i],
-      id: String(ids[i]).trim().replace(/^#/, ""),
-    }));
-    return { ...range, facts, totals: filter.group ? {} : { revenue: payments.reduce((sum, value) => sum + value, 0) }, sources: {} };
+  const rows = sheet.slice(headerIndex + 1).filter(row => numeric(row[column("stt")]) !== undefined);
+  if (!rows.length || rows.some(row => !dateKey(row[dateIndex]))) return;
+  const facts: Fact[] = [];
+  for (const row of rows) {
+    const get = (key: string) => String(row[column(key)] ?? "").trim();
+    const common = {
+      branch: get("co so"), day: dateKey(row[dateIndex])!, time: timestamp(row[dateIndex]),
+      phone: get("so dien thoai").replace(/\D/g, "").replace(/^(84|0)(?=\d{9}$)/, ""),
+      customer: get("ma khach hang").replace(/^#/, "").replace(/^0+$/, ""),
+    };
+    if (appointments) {
+      const employee = get("nhan vien tao");
+      facts.push({ ...common, employee, source: channel(employee), created: timestamp(row[column("ngay tao")]),
+        status: normalize(get("trang thai")), group: String(row[headers.lastIndexOf("trang thai")] ?? "").trim(),
+        orders: get("don hang").split(",").map(id => id.trim().replace(/^#/, "")).filter(id => id && id !== "0") });
+    } else {
+      const revenue = numeric(row[column("tm+ck+qt")]);
+      const id = get("ma don hang").replace(/^#/, "");
+      if (!id || revenue === undefined) return;
+      facts.push({ ...common, id, revenue, detail: get("chi tiet"),
+        registered: dateKey(row[column("ngay tao khach hang")] ?? row[column("ngay tao ma khach hang")]) });
+    }
   }
-  const statusIndex = column("trang thai");
-  const groupIndex = headers.lastIndexOf("trang thai");
-  if (statusIndex === groupIndex || column("nhan vien tao") < 0) return;
-  const entries = rows.map((row, index) => {
-    const creator = normalize(row[column("nhan vien tao")]);
-    const source = onlineTeam.has(creator) ? "Sale Online" : creator === "dat lich online" ? "App" : "Cửa hàng";
-    const phone = String(row[column("so dien thoai")] ?? "").replace(/\D/g, "");
-    const time = /^(\d{1,2}):(\d{2})/.exec(String(row[dateIndex]));
-    const key = JSON.stringify([phone, normalize(row[column("khach hang")]), row[column("co so")], dates[index]]);
-    const minute = time ? Number(time[1]) * 60 + Number(time[2]) : undefined;
-    const orders = String(row[column("don hang")] ?? "").split(",").map((id) => id.trim().replace(/^#/, "")).filter(Boolean);
-    return { branch: String(row[column("co so")]).trim(), day: dates[index]!, orders, source, key, minute, phone, status: row[statusIndex], group: row[groupIndex] };
-  });
-  const saleTimes = new Map<string, number[]>();
-  for (const entry of entries) {
-    if (entry.source !== "Sale Online" || !entry.phone || entry.minute === undefined) continue;
-    const times = saleTimes.get(entry.key) ?? [];
-    times.push(entry.minute);
-    saleTimes.set(entry.key, times);
-  }
-  const unique = entries.filter(({ source, minute, key }) =>
-    source !== "Cửa hàng" || minute === undefined ||
-    !saleTimes.get(key)?.some((time) => Math.abs(time - minute) <= 30),
-  );
-  const selected = filter.group ? unique.filter((entry) => normalize(entry.group) === normalize(filter.group)) : unique;
-  const result = readAppointments([
-    ["Mã lịch", "Trạng thái lịch", "Nhóm khách", "Nguồn"],
-    ...selected.map((entry, index) => [index, entry.status, entry.group, entry.source]),
-  ]);
-  const facts = selected.map(({ branch, day, orders, source, status, group }) => ({
-    branch, day, orders, source, status: normalize(status), group: String(group).trim(),
-  }));
-  if (result) return { ...result, facts, ...range, removed: filter.group ? undefined : entries.length - unique.length };
+  return { facts, totals: {}, sources: {} };
 }
 
-export function extractReportMetrics(sheets: unknown[][][], sales: boolean, filter = noFilter): ReportMetrics {
-  const results = sheets.flatMap((sheet) =>
-    readFoxExport(sheet, filter) ?? (filter.branch || filter.interval || filter.group
-      ? [] : readSheet(sheet, sales) ?? (!sales ? readAppointments(sheet) : undefined) ?? []),
-  );
+export function extractReportMetrics(sheets: unknown[][][], sales: boolean): ReportMetrics {
+  const results = sheets.flatMap(sheet => readFoxExport(sheet) ?? readSheet(sheet, sales) ??
+    (!sales ? readAppointments(sheet) : undefined) ?? []);
+  const facts = results.flatMap(result => result.facts ?? []);
+  if (facts.length) return { facts, totals: {}, sources: {} };
   const populated = results.filter(({ totals, sources }) => Object.keys(totals).length || Object.keys(sources).length);
-  if (populated.length !== 1) return { totals: {}, sources: {} };
-  return populated[0];
+  return populated.length === 1 ? populated[0] : { totals: {}, sources: {} };
+}
+
+export function filteredReport(all: Fact[], filter: ReportFilter): ReportMetrics {
+  const windows = new Map<string, [number,number]>();
+  for (const f of all) {
+    if (!f.id || (filter.interval && periodKey(f.day, filter.period) !== filter.interval)) continue;
+    const month = f.day.slice(0,7);
+    const day = Number(f.day.slice(-2));
+    const [first,last] = windows.get(month) ?? [day,day];
+    windows.set(month, [Math.min(first,day), Math.max(last,day)]);
+  }
+  const coverage = new Map([...windows].map(([month,[first,last]]) => [month,last-first+1]));
+  const facts = all.filter(f => (!filter.branch || f.branch === filter.branch) &&
+    (!filter.group || normalize(f.group) === normalize(filter.group)) &&
+    (!filter.interval || periodKey(f.day, filter.period) === filter.interval));
+  const { channels, totals } = breakdown(facts, filter);
+  return { facts, coverage, sources: Object.fromEntries(channels), totals };
 }
 
 export function metricRate(direct?: number, count?: number, booked?: number) {
   return direct ?? (booked && count !== undefined && count <= booked ? count / booked * 100 : undefined);
 }
 
-export function breakdown(facts: NonNullable<ReportMetrics["facts"]>, filter: ReportFilter, onlineOrders?: ReadonlySet<string>) {
+export function breakdown(facts: NonNullable<ReportMetrics["facts"]>, filter: ReportFilter) {
   const branches = new Map<string, Metrics>();
   const timeline = new Map<string, Metrics>();
   const heat = new Map<string, Metrics>();
   const channels = new Map<string, Metrics>();
   const groups = new Map<string, Metrics>();
-  const links = new Map<string, Fact | null>();
-  for (const fact of facts) {
-    if (fact.status !== "khach co den") continue;
-    for (const id of fact.orders ?? []) links.set(id, links.has(id) ? null : fact);
-  }
+  const aggregate = new Map<string, Metrics>();
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Ho_Chi_Minh" }).format(new Date());
 
   function add(map: Map<string, Metrics>, key: string, fact: Fact) {
     const row = map.get(key) ?? {};
@@ -339,19 +321,19 @@ export function breakdown(facts: NonNullable<ReportMetrics["facts"]>, filter: Re
     row.returning = (row.returning ?? 0) + Number(arrived && normalize(fact.group) === "khach cu");
     row.canceled = (row.canceled ?? 0) + Number(fact.status === "khach huy lich");
     row.absent = (row.absent ?? 0) + Number(fact.status === "khach khong den");
-    row.pending = row.booked - row.attended - row.canceled - row.absent;
+    row.pending = (row.pending ?? 0) + Number(fact.day < today &&
+      (fact.status === "da xac nhan" || fact.status === "chua xac nhan"));
   }
 
   for (const fact of facts) {
-    const appointment = fact.id ? links.get(fact.id) : fact;
-    if (filter.group && !appointment) continue;
-    const source = fact.id ? (onlineOrders?.has(fact.id) ? "Sale Online" : "Cửa hàng") : fact.source ?? "Cửa hàng";
+    const source = fact.source ?? "Cửa hàng";
+    add(aggregate, "all", fact);
     const period = periodKey(fact.day, filter.period);
     add(branches, fact.branch, fact);
     add(timeline, period, fact);
     add(heat, period + "|" + fact.branch, fact);
     add(channels, source, fact);
-    add(groups, source + "|" + (appointment?.group ?? "—"), fact);
+    add(groups, source + "|" + (fact.group || "Chưa xác định"), fact);
   }
-  return { branches, timeline, heat, channels, groups };
+  return { totals: aggregate.get("all") ?? {}, branches, timeline, heat, channels, groups };
 }

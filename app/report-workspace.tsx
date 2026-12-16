@@ -4,7 +4,8 @@ import { useEffect, useState, useMemo, type ReactNode } from "react";
 import { mergeExports } from "./report-merge";
 import DailyReports from "./daily-reports";
 import Dashboard from "./dashboard";
-import { commissionIndex, extractReportMetrics, filterOptions, noFilter, normalizeFilter, type ReportMetrics } from "./report-metrics";
+import { attribute } from "./report-rules";
+import { filteredReport, commissionIndex, extractReportMetrics, filterOptions, noFilter, normalizeFilter, type ReportMetrics } from "./report-metrics";
 import { commissionHeader, classifyRows, readReportSheets } from "./report-classification";
 import type { DailyReport } from "./report-storage";
 
@@ -71,17 +72,17 @@ function SelectedReport({ files, cumulative, children }: {
     return () => { active = false; };
   }, [files, cumulative]);
 
-  const result = useMemo(() => {
+  const prepared = useMemo(() => {
       if (!loaded) return;
-      const metrics: ReportMetrics = { totals: {}, sources: {}, onlineOrders: loaded.commissions.online };
+      const metrics: ReportMetrics = { totals: {}, sources: {} };
       const issues = [...loaded.issues];
       loaded.workbooks.forEach((sheets, index) => {
         if (!sheets.length) return;
         const file = files[index] ?? files[0];
-        const { totals, sources, facts } = extractReportMetrics(sheets, file.kind === "Bán hàng", filter);
+        const { totals, sources, facts } = extractReportMetrics(sheets, file.kind === "Bán hàng");
         if (facts) metrics.facts = [...(metrics.facts ?? []), ...facts];
         if (!facts && !Object.keys(totals).length && !Object.keys(sources).length) {
-          if (filter.branch || filter.interval || filter.group) return;
+
           issues.push(`${cumulative ? "Báo cáo" : file.name} chưa có cột và dòng tổng hợp phù hợp để tính chỉ số.`);
         }
         Object.assign(metrics.totals, totals);
@@ -89,8 +90,13 @@ function SelectedReport({ files, cumulative, children }: {
           metrics.sources[source] = { ...metrics.sources[source], ...values };
         }
       });
+      if (metrics.facts) metrics.facts = attribute(metrics.facts, loaded.commissions.recipients);
       return { metrics, issues };
-  }, [loaded, files, cumulative, filter]);
+  }, [loaded, files, cumulative]);
+  const result = useMemo(() => {
+    if (!prepared?.metrics.facts) return prepared;
+    return { ...prepared, metrics: filteredReport(prepared.metrics.facts, filter) };
+  }, [prepared, filter]);
 
   const range = useMemo(() => {
     if (!loaded) return "Đang đọc báo cáo…";
@@ -130,7 +136,7 @@ export default function ReportWorkspace() {
     if (!report) return [];
     if (isCommission(report)) return [report];
     const matches = reports.filter((entry) => !isCommission(entry) && samePeriod(report, entry));
-    return [report, ...(matches.length === 1 ? matches : []), ...reports.filter(isCommission)];
+    return [report, ...(matches.length === 1 ? matches : []), ...reports.filter(isCommission).sort((a,b) => (a.uploadedAt ?? 0) - (b.uploadedAt ?? 0))];
   }, [reports, selected]);
 
   return <>

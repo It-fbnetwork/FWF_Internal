@@ -56,7 +56,7 @@ export default function Dashboard({ metrics: report, summary, filter = noFilter,
     ["interval", filter.period, "Tất cả " + filter.period.toLowerCase(), options?.intervals?.[filter.period]],
     ["group", "Nhóm khách", "Tất cả", options?.groups],
   ] as const;
-  const data = breakdown(report?.facts ?? [], filter);
+  const data = breakdown(report?.facts ?? [], filter, report?.onlineOrders);
   const channels = data.channels.size ? [...data.channels] : Object.entries(report?.sources ?? {});
   const visits = channels.filter(([, row]) => row.attended !== undefined);
   const timeline = [...data.timeline].sort(([a], [b]) => a.localeCompare(b));
@@ -139,8 +139,8 @@ export default function Dashboard({ metrics: report, summary, filter = noFilter,
               <h3 className="source-title"><i style={{ background: color }} />{label}</h3>
               {report?.sources[label]?.attended !== undefined && <p>Lượt thực đến · {display(report.sources[label].attended)}</p>}
               {report?.sources[label]?.fresh !== undefined && <p>Mới {display(report.sources[label].fresh)} · Cũ {display(report.sources[label].returning)}</p>}
-              {data.channels.get(label)?.revenue !== undefined && <p>Đơn ghép lịch · {display(data.channels.get(label)?.revenue, " ₫")}</p>}
-              {report?.sources[label]?.attended === undefined && report?.sources[label]?.revenue === undefined &&
+              {data.channels.get(label)?.revenue !== undefined && <p>Doanh thu · {display(data.channels.get(label)?.revenue, " ₫")}</p>}
+              {report?.sources[label]?.attended === undefined && report?.sources[label]?.revenue === undefined && data.channels.get(label)?.revenue === undefined &&
                 <p className="empty-report">{emptyMessage}</p>}
             </article>
           ))}

@@ -60,7 +60,11 @@ export default function DailyReports({ setReports, onUpload }: {
     try {
       const entries: DailyReport[] = [];
       for (const file of files) {
-        entries.push({ uploadedAt: Date.now() * 1000 + entries.length, date, kind, name: file.name, file, classification: await classifyFile(file) });
+        const classification = await classifyFile(file);
+        const detected = classification.commission ? "Hoa hồng nhân viên"
+          : /^ban-hang-doanh-so-/i.test(file.name) ? "Bán hàng"
+          : /^bao-cao-dat-lich/i.test(file.name) ? "Lịch hẹn" : kind;
+        entries.push({ uploadedAt: Date.now() * 1000 + entries.length, date, kind: detected, name: file.name, file, classification });
       }
       await saveReports(database, entries);
       const input = form.elements.namedItem("files") as HTMLInputElement;
@@ -82,10 +86,10 @@ export default function DailyReports({ setReports, onUpload }: {
   return (
     <section id="bao-cao" className="panel" aria-labelledby="upload-title">
       <h2 id="upload-title">Báo cáo ngày, tuần và tháng</h2>
-      <p>Tải báo cáo lịch hẹn hoặc bán hàng. Các file CSV và XLSX theo mẫu FWF được cộng dồn trong trình duyệt này. Khi trùng mã đơn hoặc lịch, hệ thống ưu tiên bản tải lên sau.</p>
+      <p>Tải báo cáo lịch hẹn, bán hàng hoặc hoa hồng nhân viên. Các file CSV và XLSX theo mẫu FWF được cộng dồn trong trình duyệt này. Khi trùng mã đơn hoặc lịch, hệ thống ưu tiên bản tải lên sau.</p>
       <form onSubmit={upload}>
         <label>Ngày ghi nhận<input ref={dateInput} name="date" type="date" required /></label>
-        <label>Loại báo cáo<select name="kind"><option>Lịch hẹn</option><option>Bán hàng</option></select></label>
+        <label>Loại báo cáo<select name="kind"><option>Lịch hẹn</option><option>Bán hàng</option><option>Hoa hồng nhân viên</option></select></label>
         <label>File báo cáo<input name="files" type="file" accept=".csv,.xls,.xlsx" multiple required /></label>
         <button type="submit" disabled={!database || saving} className="inline-flex items-center gap-2">
           <FileUp size={16} aria-hidden="true" />

@@ -2,6 +2,7 @@ export const periods = ["Ngày", "Tuần", "Tháng"] as const;
 export type ReportPeriod = (typeof periods)[number];
 
 export type Classification = {
+  commission?: boolean;
   period?: ReportPeriod;
   start?: string;
   end?: string;
@@ -111,10 +112,19 @@ export async function readReportSheets(file: File): Promise<unknown[][][]> {
   throw new Error("Chọn CSV hoặc XLSX để đọc dữ liệu.");
 }
 
+export function commissionHeader(rows: unknown[][]) {
+  return rows.findIndex(row => {
+    const names = row.map(normalize);
+    return names.includes("nhan vien") && names.includes("don hang") &&
+      names.lastIndexOf("hoa hong") > names.indexOf("don hang");
+  });
+}
+
 export async function classifyFile(file: File): Promise<Classification> {
   if (/\.xls$/i.test(file.name)) return { note: "XLS cần chọn kỳ thủ công hoặc chuyển sang XLSX." };
   try {
-    return classifyRows(await readReportSheets(file));
+    const sheets = await readReportSheets(file);
+    return { ...classifyRows(sheets), commission: sheets.some(sheet => commissionHeader(sheet) >= 0) };
   } catch {
     return { note: "Không đọc được file. Kiểm tra định dạng hoặc chọn kỳ thủ công." };
   }

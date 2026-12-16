@@ -1,4 +1,4 @@
-import { dateKey, normalize, periods, type ReportPeriod } from "./report-classification";
+import { commissionHeader, dateKey, normalize, periods, type ReportPeriod } from "./report-classification";
 
 
 export type Metrics = {
@@ -16,7 +16,7 @@ export type Metrics = {
 
 export const sourceNames = ["Sale Online", "Cửa hàng", "App"] as const;
 type Fact = { branch: string; day: string; source?: string; group?: string; status?: string; orders?: string[]; id?: string; revenue?: number };
-export type ReportMetrics = { facts?: Fact[]; start?: string; end?: string; removed?: number; totals: Metrics; sources: Record<string, Metrics> };
+export type ReportMetrics = { onlineOrders?: ReadonlySet<string>; facts?: Fact[]; start?: string; end?: string; removed?: number; totals: Metrics; sources: Record<string, Metrics> };
 
 const fields: Record<keyof Metrics, string[]> = {
   absent: ["khong den"],
@@ -133,10 +133,36 @@ function readAppointments(rows: unknown[][]): ReportMetrics | undefined {
   return { totals: countAppointments(records), sources };
 }
 
+// Match full names including suffixes. Nguyễn Võ Bảo Trân1 belongs to Cửa hàng.
 const onlineTeam = new Set([
   "Đào Thị Ngọc Giàu", "Đoàn Trương Hà Phương", "Hồ Phương Anh",
   "Nguyễn Lý", "Nguyễn Võ Bảo Trân", "Võ Chí Tài",
 ].map(normalize));
+
+export function commissionIndex(sheets: unknown[][][]) {
+  const orders = new Set<string>();
+  const online = new Set<string>();
+  const days = new Set<string>();
+  for (const rows of sheets) {
+    const header = commissionHeader(rows);
+    if (header < 0) continue;
+    const names = rows[header].map(normalize);
+    const employee = names.indexOf("nhan vien");
+    const order = names.indexOf("don hang");
+    // The first HOA HỒNG column is an employee subtotal.
+    const amount = names.lastIndexOf("hoa hong");
+    const date = names.indexOf("ngay");
+    for (const row of rows.slice(header + 1)) {
+      const day = dateKey(row[date]);
+      if (day) days.add(day);
+      const id = String(row[order] ?? "").trim().replace(/^#/, "");
+      if (!id || /^0+$/.test(id) || !normalize(row[employee]) || !(numeric(row[amount]) ?? 0)) continue;
+      orders.add(id);
+      if (onlineTeam.has(normalize(row[employee]))) online.add(id);
+    }
+  }
+  return { orders, online, days: [...days].sort() };
+}
 
 export type ReportFilter = { branch: string; period: ReportPeriod; interval: string; group: string };
 export const noFilter: ReportFilter = { branch: "", period: "Tháng", interval: "", group: "" };
@@ -287,7 +313,7 @@ export function metricRate(direct?: number, count?: number, booked?: number) {
   return direct ?? (booked && count !== undefined && count <= booked ? count / booked * 100 : undefined);
 }
 
-export function breakdown(facts: NonNullable<ReportMetrics["facts"]>, filter: ReportFilter) {
+export function breakdown(facts: NonNullable<ReportMetrics["facts"]>, filter: ReportFilter, onlineOrders?: ReadonlySet<string>) {
   const branches = new Map<string, Metrics>();
   const timeline = new Map<string, Metrics>();
   const heat = new Map<string, Metrics>();
@@ -319,7 +345,7 @@ export function breakdown(facts: NonNullable<ReportMetrics["facts"]>, filter: Re
   for (const fact of facts) {
     const appointment = fact.id ? links.get(fact.id) : fact;
     if (filter.group && !appointment) continue;
-    const source = appointment?.source ?? "Chưa ghép lịch";
+    const source = fact.id ? (onlineOrders?.has(fact.id) ? "Sale Online" : "Cửa hàng") : fact.source ?? "Cửa hàng";
     const period = periodKey(fact.day, filter.period);
     add(branches, fact.branch, fact);
     add(timeline, period, fact);

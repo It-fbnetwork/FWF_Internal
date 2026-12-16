@@ -51,7 +51,7 @@ export default function Dashboard() {
         <div className="report-intro-copy">
           <p className="report-period">Báo cáo theo nguồn</p>
           <h1 id="overview-title">Khách hàng, doanh thu<br className="hero-break" /> &amp; tỷ lệ thực đến</h1>
-          <p className="report-summary">{emptyMessage}. <a href="#bao-cao">Tải báo cáo hằng ngày</a> để chuẩn bị phân tích.</p>
+          <p className="report-summary">{emptyMessage}. <a href="#bao-cao">Tải báo cáo</a> để chuẩn bị phân tích.</p>
         </div>
         <div className="hero-brand" aria-hidden="true">
           <div className="hero-brand-disc">
@@ -61,7 +61,7 @@ export default function Dashboard() {
       </div>
 
       <fieldset className="filters panel report-filters" aria-label="Bộ lọc báo cáo" disabled>
-        {["Chi nhánh", "Tháng", "Nhóm khách"].map((label) => (
+        {["Chi nhánh", "Kỳ báo cáo", "Nhóm khách"].map((label) => (
           <label key={label}>{label}<select><option>{emptyMessage}</option></select></label>
         ))}
       </fieldset>

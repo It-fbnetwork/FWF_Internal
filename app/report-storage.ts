@@ -1,8 +1,11 @@
+import type { Classification } from "./report-classification";
+
 export type DailyReport = {
   date: string;
   kind: string;
   name: string;
   file: File;
+  classification?: Classification;
 };
 
 export function openReportDatabase(): Promise<IDBDatabase> {

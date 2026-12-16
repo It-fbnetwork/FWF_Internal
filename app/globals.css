@@ -101,3 +101,9 @@ thead { background: #fff3e9; }
 .empty-report { display: grid; place-items: center; min-height: 70px; margin: 14px 0 0; border: 1px dashed var(--line); border-radius: 10px; }
 td.empty-table-cell { text-align: center; padding-block: 22px; color: var(--muted); }
 .report-filters select:disabled { opacity: 1; color: var(--muted); }
+
+.report-views, .report-file-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.report-views button { background: var(--surface); border-color: var(--line); color: var(--ink); }
+.report-views button[aria-pressed="true"] { background: var(--highlight); border-color: #d58c6e; color: var(--accent); }
+.report-file-details { margin: 4px 0 0; }
+.report-file-actions label { display: flex; align-items: center; gap: 8px; }

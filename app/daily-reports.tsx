@@ -2,7 +2,11 @@
 
 import { FileUp } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { classifyFile, periods, type Classification, type ReportPeriod } from "./report-classification";
 import { openReportDatabase, readReports, saveReports, type DailyReport } from "./report-storage";
+
+const reportViews = ["Tất cả", ...periods, "Chờ phân loại"] as const;
+const displayDate = (date: string) => date.split("-").reverse().join("/");
 
 function downloadFile({ file, name }: DailyReport) {
   const url = URL.createObjectURL(file);
@@ -16,6 +20,7 @@ function downloadFile({ file, name }: DailyReport) {
 export default function DailyReports() {
   const [database, setDatabase] = useState<IDBDatabase>();
   const [reports, setReports] = useState<DailyReport[]>([]);
+  const [view, setView] = useState<(typeof reportViews)[number]>("Tất cả");
   const [status, setStatus] = useState("");
   const [saving, setSaving] = useState(false);
   const dateInput = useRef<HTMLInputElement>(null);
@@ -64,10 +69,16 @@ export default function DailyReports() {
     const kind = String(fields.get("kind"));
     setSaving(true);
     try {
-      await saveReports(database, files.map((file) => ({ date, kind, name: file.name, file })));
+      const entries: DailyReport[] = [];
+      for (const file of files) {
+        entries.push({ date, kind, name: file.name, file, classification: await classifyFile(file) });
+      }
+      await saveReports(database, entries);
       const input = form.elements.namedItem("files") as HTMLInputElement;
       input.value = "";
-      setStatus("Đã lưu " + files.length + " file. File trùng ngày, loại và tên được cập nhật.");
+      const classified = entries.filter(({ classification }) => classification?.period).length;
+      setView("Tất cả");
+      setStatus(`Đã lưu ${files.length} file. Tự phân loại ${classified} file. Chờ phân loại ${files.length - classified} file.`);
       try {
         setReports(await readReports(database));
       } catch {
@@ -80,28 +91,76 @@ export default function DailyReports() {
     }
   }
 
+  async function updateClassification(report: DailyReport, classify: () => Promise<Classification>) {
+    if (!database || saving) return;
+    setSaving(true);
+    try {
+      const classification = await classify();
+      await saveReports(database, [{ ...report, classification }]);
+      setReports(await readReports(database));
+      setStatus(classification.period ? `Đã chuyển file vào báo cáo ${classification.period.toLowerCase()}.` : "File vẫn cần xác nhận kỳ báo cáo.");
+    } catch {
+      setStatus("Không thể cập nhật kỳ báo cáo.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const visibleReports = reports.filter(({ classification }) =>
+    view === "Tất cả" || view === (classification?.period ?? "Chờ phân loại"),
+  );
+
   return (
     <section id="bao-cao" className="panel" aria-labelledby="upload-title">
-      <h2 id="upload-title">Báo cáo hằng ngày</h2>
-      <p>Chọn ngày báo cáo và đính kèm file lịch hẹn hoặc bán hàng. File lưu trong trình duyệt này và chờ xác nhận quy tắc phân tích.</p>
+      <h2 id="upload-title">Báo cáo ngày, tuần và tháng</h2>
+      <p>Tải báo cáo lịch hẹn hoặc bán hàng. CSV và XLSX được đọc trong trình duyệt để nhận diện kỳ báo cáo hoặc khoảng ngày. File chưa xác định được kỳ sẽ nằm trong mục Chờ phân loại.</p>
       <form onSubmit={upload}>
-        <label>Ngày báo cáo<input ref={dateInput} name="date" type="date" required /></label>
+        <label>Ngày ghi nhận<input ref={dateInput} name="date" type="date" required /></label>
         <label>Loại báo cáo<select name="kind"><option>Lịch hẹn</option><option>Bán hàng</option></select></label>
         <label>File báo cáo<input name="files" type="file" accept=".csv,.xls,.xlsx" multiple required /></label>
         <button type="submit" disabled={!database || saving} className="inline-flex items-center gap-2">
           <FileUp size={16} aria-hidden="true" />
-          {saving ? "Đang lưu" : "Lưu báo cáo"}
+          {saving ? "Đang xử lý" : "Tải lên và phân loại"}
         </button>
       </form>
       <p id="status" role="status">{status}</p>
-      <ul id="history" aria-label="File đã lưu">
-        {database && reports.length === 0 && <li>Chưa có báo cáo đã tải lên</li>}
-        {reports.map((report) => (
-          <li key={JSON.stringify([report.date, report.kind, report.name])}>
-            <button className="report-download" type="button" onClick={() => downloadFile(report)}>{report.name}</button>
-            <span>{report.date.split("-").reverse().join("/")} · {report.kind} · Chờ quy tắc phân tích</span>
-          </li>
+      <div className="report-views" role="group" aria-label="Lọc báo cáo theo kỳ">
+        {reportViews.map((period) => (
+          <button key={period} type="button" aria-pressed={view === period} onClick={() => setView(period)}>
+            {period === "Tất cả" || period === "Chờ phân loại" ? period : "Báo cáo " + period.toLowerCase()}
+          </button>
         ))}
+      </div>
+      <ul id="history" aria-label="File đã lưu">
+        {database && visibleReports.length === 0 && <li>Chưa có dữ liệu</li>}
+        {visibleReports.map((report) => {
+          const { period, start, end, note } = report.classification ?? {};
+          const dateRange = start ? displayDate(start) + (end && end !== start ? " – " + displayDate(end) : "") : undefined;
+          return <li key={JSON.stringify([report.date, report.kind, report.name])}>
+            <div>
+              <button className="report-download" type="button" onClick={() => downloadFile(report)}>{report.name}</button>
+              <p className="report-file-details">{report.kind} · {period ? "Báo cáo " + period.toLowerCase() : "Chờ phân loại"}{dateRange ? " · " + dateRange : ""}</p>
+              <small>{note ?? (report.classification ? "Chờ quy tắc phân tích" : "File này chưa được đọc để phân loại.")}</small>
+            </div>
+            <div className="report-file-actions">
+              {!report.classification && <button type="button" disabled={saving} onClick={() => updateClassification(report, () => classifyFile(report.file))}>Tự phân loại</button>}
+              <label>
+                Kỳ báo cáo
+                <select value={period ?? ""} disabled={saving} onChange={({ target }) => {
+                  const selected = target.value as ReportPeriod;
+                  void updateClassification(report, async () => ({
+                    ...report.classification,
+                    period: selected,
+                    note: undefined,
+                  }));
+                }}>
+                  <option disabled value="">Chọn kỳ</option>
+                  {periods.map((option) => <option key={option}>{option}</option>)}
+                </select>
+              </label>
+            </div>
+          </li>;
+        })}
       </ul>
     </section>
   );

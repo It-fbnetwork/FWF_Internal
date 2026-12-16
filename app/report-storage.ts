@@ -5,6 +5,7 @@ export type DailyReport = {
   kind: string;
   name: string;
   file: File;
+  uploadedAt?: number;
   classification?: Classification;
 };
 

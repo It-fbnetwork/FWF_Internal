@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useMemo } from "react";
+import { mergeExports } from "./report-merge";
 import DailyReports from "./daily-reports";
 import Dashboard from "./dashboard";
-import { loadReportMetrics, type ReportMetrics } from "./report-metrics";
+import { extractReportMetrics, filterOptions, noFilter, normalizeFilter, type ReportMetrics } from "./report-metrics";
+import { readReportSheets } from "./report-classification";
 import type { DailyReport } from "./report-storage";
 
 const reportKey = ({ date, kind, name }: DailyReport) => JSON.stringify([date, kind, name]);
@@ -24,44 +26,71 @@ function samePeriod(a: DailyReport, b: DailyReport) {
   return !!left?.start && !!left.end && left.start === right?.start && left.end === right?.end;
 }
 
-function SelectedReport({ report, companion }: { report: DailyReport; companion?: DailyReport }) {
-  const [result, setResult] = useState<{ metrics: ReportMetrics; issues: string[] }>();
+function SelectedReport({ files, cumulative }: { files: DailyReport[]; cumulative: boolean }) {
+  const [loaded, setLoaded] = useState<{ workbooks: unknown[][][][]; issues: string[] }>();
+  const [selection, setFilter] = useState(noFilter);
+  const filter = useMemo(() => normalizeFilter(selection), [selection]);
+  const options = useMemo(() => filterOptions(loaded?.workbooks.flat() ?? []), [loaded]);
 
   useEffect(() => {
     let active = true;
-    const files = companion ? [report, companion] : [report];
-    void Promise.allSettled(files.map(loadReportMetrics)).then((results) => {
-      if (!active) return;
-      const metrics: ReportMetrics = { totals: {}, sources: {} };
+    async function load() {
+      const workbooks: unknown[][][][] = [];
       const issues: string[] = [];
-      results.forEach((item, index) => {
-        if (item.status === "rejected") {
-          issues.push(`Không đọc được ${files[index].name}. Vui lòng dùng CSV hoặc XLSX hợp lệ.`);
-          return;
+      for (const report of files) {
+        if (!active) return;
+        try {
+          workbooks.push(await readReportSheets(report.file));
+        } catch {
+          issues.push("Không đọc được " + report.name);
+          workbooks.push([]);
         }
-        const { totals, sources, start, end, removed } = item.value;
+      }
+      if (!active) return;
+      if (!cumulative) {
+        setLoaded({ workbooks, issues });
+        return;
+      }
+      const { merged, repeats, skipped } = mergeExports(workbooks);
+      if (repeats) issues.push("Đã loại " + repeats + " dòng trùng giữa các báo cáo");
+      if (skipped) issues.push("Bỏ qua " + skipped + " dòng hoặc trang tính không đủ thông tin. Chọn từng file để kiểm tra.");
+      setLoaded({ workbooks: merged.map((sheet) => [sheet]), issues });
+    }
+    void load();
+    return () => { active = false; };
+  }, [files, cumulative]);
+
+  const result = useMemo(() => {
+      if (!loaded) return;
+      const metrics: ReportMetrics = { totals: {}, sources: {} };
+      const issues = [...loaded.issues];
+      loaded.workbooks.forEach((sheets, index) => {
+        const file = files[index] ?? files[0];
+        const { totals, sources, start, end, removed, facts } = extractReportMetrics(sheets, file.kind === "Bán hàng", filter);
+        if (facts) metrics.facts = [...(metrics.facts ?? []), ...facts];
         if (start && end) {
           const label = totals.revenue === undefined ? "Lịch hẹn" : "Doanh thu";
           issues.push(label + " " + dateLabel(start) + " – " + dateLabel(end));
         }
         if (removed) issues.push("Đã gộp " + removed + " lịch trùng với Sale");
-        if (!Object.keys(totals).length && !Object.keys(sources).length) {
-          issues.push(`${files[index].name} chưa có cột và dòng tổng hợp phù hợp để tính chỉ số.`);
+        if (!facts && !Object.keys(totals).length && !Object.keys(sources).length) {
+          if (filter.branch || filter.interval || filter.group) return;
+          issues.push(`${cumulative ? "Báo cáo" : file.name} chưa có cột và dòng tổng hợp phù hợp để tính chỉ số.`);
         }
         Object.assign(metrics.totals, totals);
         for (const [source, values] of Object.entries(sources)) {
           metrics.sources[source] = { ...metrics.sources[source], ...values };
         }
       });
-      setResult({ metrics, issues });
-    });
-    return () => { active = false; };
-  }, [report, companion]);
+      if (filter.group) issues.push("Doanh thu nhóm chỉ gồm đơn ghép được với lịch thực đến.");
+      return { metrics, issues };
+  }, [loaded, files, cumulative, filter]);
 
   return <Dashboard
+    options={options} filter={filter} onFilter={setFilter}
     metrics={result?.metrics}
     summary={result
-      ? result.issues.join(" · ") || report.name
+      ? result.issues.join(" · ") || (cumulative ? "Tổng hợp báo cáo" : files[0].name)
       : "Đang đọc dữ liệu báo cáo…"}
   />;
 }
@@ -69,24 +98,29 @@ function SelectedReport({ report, companion }: { report: DailyReport; companion?
 export default function ReportWorkspace() {
   const [reports, setReports] = useState<DailyReport[]>([]);
   const [selected, selectReport] = useState("");
-  const report = reports.find((entry) => reportKey(entry) === selected) ?? reports[0];
-  const matching = report ? reports.filter((entry) => samePeriod(report, entry)) : [];
-  const companion = matching.length === 1 ? matching[0] : undefined;
+  const files = useMemo(() => {
+    if (!selected) return [...reports].reverse().sort((a,b) => (a.uploadedAt ?? 0) - (b.uploadedAt ?? 0));
+    const report = reports.find((entry) => reportKey(entry) === selected);
+    if (!report) return [];
+    const matches = reports.filter((entry) => samePeriod(report, entry));
+    return matches.length === 1 ? [report, matches[0]] : [report];
+  }, [reports, selected]);
 
   return <>
-    {report && <div className="filters panel mb-4">
+    {reports.length > 0 && <div className="filters panel mb-4">
       <label>
         Báo cáo đang xem
-        <select value={reportKey(report)} onChange={(event) => selectReport(event.target.value)}>
+        <select value={selected} onChange={(event) => selectReport(event.target.value)}>
+          <option value="">Cộng dồn tất cả báo cáo FWF</option>
           {reports.map((entry) => <option key={reportKey(entry)} value={reportKey(entry)}>
             {entry.classification?.period ?? "Chờ phân loại"} · {entry.kind} · {entry.name} · {dateLabel(entry.date)}
           </option>)}
         </select>
       </label>
     </div>}
-    {report
-      ? <SelectedReport key={JSON.stringify([reportKey(report), companion && reportKey(companion)])} report={report} companion={companion} />
+    {files.length
+      ? <SelectedReport key={selected} files={files} cumulative={!selected} />
       : <Dashboard />}
-    <DailyReports reports={reports} setReports={setReports} onViewReport={(entry) => selectReport(reportKey(entry))} />
+    <DailyReports setReports={setReports} onUpload={() => selectReport("")} />
   </>;
 }

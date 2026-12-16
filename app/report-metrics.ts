@@ -1,7 +1,9 @@
-import { dateKey, normalize, readReportSheets } from "./report-classification";
-import type { DailyReport } from "./report-storage";
+import { dateKey, normalize, periods, type ReportPeriod } from "./report-classification";
+
 
 export type Metrics = {
+  absent?: number;
+  pending?: number;
   attended?: number;
   fresh?: number;
   returning?: number;
@@ -13,9 +15,12 @@ export type Metrics = {
 };
 
 export const sourceNames = ["Sale Online", "Cửa hàng", "App"] as const;
-export type ReportMetrics = { start?: string; end?: string; removed?: number; totals: Metrics; sources: Record<string, Metrics> };
+type Fact = { branch: string; day: string; source?: string; group?: string; status?: string; orders?: string[]; id?: string; revenue?: number };
+export type ReportMetrics = { facts?: Fact[]; start?: string; end?: string; removed?: number; totals: Metrics; sources: Record<string, Metrics> };
 
 const fields: Record<keyof Metrics, string[]> = {
+  absent: ["khong den"],
+  pending: ["chua cap nhat"],
   attended: ["luot khach thuc den", "luot thuc den", "thuc den"],
   fresh: ["luot khach moi thuc den", "khach moi thuc den"],
   returning: ["luot khach cu thuc den", "khach cu thuc den"],
@@ -133,7 +138,73 @@ const onlineTeam = new Set([
   "Nguyễn Lý", "Nguyễn Võ Bảo Trân", "Võ Chí Tài",
 ].map(normalize));
 
-function readFoxExport(sheet: unknown[][]): ReportMetrics | undefined {
+export type ReportFilter = { branch: string; period: ReportPeriod; interval: string; group: string };
+export const noFilter: ReportFilter = { branch: "", period: "Tháng", interval: "", group: "" };
+
+// Fast Refresh can retain the previous month-only selection.
+export function normalizeFilter(state: Partial<ReportFilter> & { month?: string }): ReportFilter {
+  const validPeriod = state.period && periods.includes(state.period);
+  return {
+    branch: state.branch ?? "",
+    group: state.group ?? "",
+    period: validPeriod && state.period ? state.period : noFilter.period,
+    interval: validPeriod ? state.interval ?? "" : state.month ?? "",
+  };
+}
+
+export function periodKey(day: string, period: ReportPeriod) {
+  if (period === "Ngày") return day;
+  if (period === "Tháng") return day.slice(0, 7);
+  const monday = new Date(day);
+  monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
+  return monday.toISOString().slice(0, 10);
+}
+
+const localDate = (day: string) => day.split("-").reverse().join("/");
+
+export function periodLabel(key: string, period: ReportPeriod) {
+  if (period === "Tháng") return "Tháng " + Number(key.slice(5)) + "/" + key.slice(0, 4);
+  if (period === "Ngày") return localDate(key);
+  const sunday = new Date(key);
+  sunday.setUTCDate(sunday.getUTCDate() + 6);
+  return localDate(key) + " – " + localDate(sunday.toISOString().slice(0, 10));
+}
+
+export function filterOptions(sheets: unknown[][][]) {
+  const branches = new Set<string>();
+  const days = new Set<string>();
+  const groups = new Set<string>();
+  for (const sheet of sheets) {
+    const header = sheet.findIndex((row) => row.map(normalize).includes("stt") && row.map(normalize).includes("co so"));
+    if (header < 0) continue;
+    const labels = sheet[header].map(normalize);
+    const date = labels.indexOf(labels.includes("ngay dat lich") ? "ngay dat lich" : "ngay");
+    const branch = labels.indexOf("co so");
+    const group = labels.lastIndexOf("trang thai");
+    for (const row of sheet.slice(header + 1)) {
+      const key = dateKey(row[date]);
+      if (!key || numeric(row[labels.indexOf("stt")]) === undefined) continue;
+      days.add(key);
+      const name = String(row[branch] ?? "").trim();
+      if (name) branches.add(name);
+      for (const label of ["Khách mới", "Khách cũ"]) {
+        if (normalize(row[group]) === normalize(label)) groups.add(label);
+      }
+    }
+  }
+  const dates = [...days].sort().reverse();
+  return {
+    branches: [...branches].sort((a, b) => a.localeCompare(b, "vi")),
+    groups: [...groups].sort().reverse(),
+    intervals: {
+      Ngày: dates,
+      Tuần: [...new Set(dates.map((date) => periodKey(date, "Tuần")))],
+      Tháng: [...new Set(dates.map((date) => periodKey(date, "Tháng")))],
+    },
+  };
+}
+
+function readFoxExport(sheet: unknown[][], filter: ReportFilter): ReportMetrics | undefined {
   const headerIndex = sheet.findIndex((row) => {
     const labels = row.map(normalize);
     return labels.includes("stt") && labels.includes("co so") &&
@@ -143,18 +214,29 @@ function readFoxExport(sheet: unknown[][]): ReportMetrics | undefined {
   const headers = sheet[headerIndex].map(normalize);
   const column = (label: string) => headers.indexOf(label);
   const appointments = column("ngay dat lich") >= 0;
-  const rows = sheet.slice(headerIndex + 1).filter((row) => numeric(row[column("stt")]) !== undefined);
   const dateIndex = column(appointments ? "ngay dat lich" : "ngay");
+  const rows = sheet.slice(headerIndex + 1).filter((row) => {
+    if (numeric(row[column("stt")]) === undefined) return false;
+    if (filter.branch && String(row[column("co so")] ?? "").trim() !== filter.branch) return false;
+    if (!filter.interval) return true;
+    const day = dateKey(row[dateIndex]);
+    return day && periodKey(day, filter.period) === filter.interval;
+  });
   const dates = rows.map((row) => dateKey(row[dateIndex]));
   if (!rows.length || dates.some((date) => !date)) return;
   const sorted = [...dates].sort();
   const range = { start: sorted[0], end: sorted.at(-1) };
   if (!appointments) {
+
     const payments = rows.map((row) => numeric(row[column("tm+ck+qt")]));
     const ids = rows.map((row) => row[column("ma don hang")]);
     if (ids.some((id) => !id) || new Set(ids).size !== rows.length ||
         !payments.every((value) => value !== undefined)) return;
-    return { ...range, totals: { revenue: payments.reduce((sum, value) => sum + value, 0) }, sources: {} };
+    const facts = rows.map((row, i) => ({
+      branch: String(row[column("co so")]).trim(), day: dates[i]!, revenue: payments[i],
+      id: String(ids[i]).trim().replace(/^#/, ""),
+    }));
+    return { ...range, facts, totals: filter.group ? {} : { revenue: payments.reduce((sum, value) => sum + value, 0) }, sources: {} };
   }
   const statusIndex = column("trang thai");
   const groupIndex = headers.lastIndexOf("trang thai");
@@ -166,7 +248,8 @@ function readFoxExport(sheet: unknown[][]): ReportMetrics | undefined {
     const time = /^(\d{1,2}):(\d{2})/.exec(String(row[dateIndex]));
     const key = JSON.stringify([phone, normalize(row[column("khach hang")]), row[column("co so")], dates[index]]);
     const minute = time ? Number(time[1]) * 60 + Number(time[2]) : undefined;
-    return { source, key, minute, phone, status: row[statusIndex], group: row[groupIndex] };
+    const orders = String(row[column("don hang")] ?? "").split(",").map((id) => id.trim().replace(/^#/, "")).filter(Boolean);
+    return { branch: String(row[column("co so")]).trim(), day: dates[index]!, orders, source, key, minute, phone, status: row[statusIndex], group: row[groupIndex] };
   });
   const saleTimes = new Map<string, number[]>();
   for (const entry of entries) {
@@ -179,26 +262,70 @@ function readFoxExport(sheet: unknown[][]): ReportMetrics | undefined {
     source !== "Cửa hàng" || minute === undefined ||
     !saleTimes.get(key)?.some((time) => Math.abs(time - minute) <= 30),
   );
+  const selected = filter.group ? unique.filter((entry) => normalize(entry.group) === normalize(filter.group)) : unique;
   const result = readAppointments([
     ["Mã lịch", "Trạng thái lịch", "Nhóm khách", "Nguồn"],
-    ...unique.map((entry, index) => [index, entry.status, entry.group, entry.source]),
+    ...selected.map((entry, index) => [index, entry.status, entry.group, entry.source]),
   ]);
-  if (result) return { ...result, ...range, removed: entries.length - unique.length };
+  const facts = selected.map(({ branch, day, orders, source, status, group }) => ({
+    branch, day, orders, source, status: normalize(status), group: String(group).trim(),
+  }));
+  if (result) return { ...result, facts, ...range, removed: filter.group ? undefined : entries.length - unique.length };
 }
 
-export function extractReportMetrics(sheets: unknown[][][], sales: boolean): ReportMetrics {
+export function extractReportMetrics(sheets: unknown[][][], sales: boolean, filter = noFilter): ReportMetrics {
   const results = sheets.flatMap((sheet) =>
-    readFoxExport(sheet) ?? readSheet(sheet, sales) ?? (!sales ? readAppointments(sheet) : undefined) ?? [],
+    readFoxExport(sheet, filter) ?? (filter.branch || filter.interval || filter.group
+      ? [] : readSheet(sheet, sales) ?? (!sales ? readAppointments(sheet) : undefined) ?? []),
   );
   const populated = results.filter(({ totals, sources }) => Object.keys(totals).length || Object.keys(sources).length);
   if (populated.length !== 1) return { totals: {}, sources: {} };
   return populated[0];
 }
 
-export async function loadReportMetrics(report: DailyReport): Promise<ReportMetrics> {
-  return extractReportMetrics(await readReportSheets(report.file), report.kind === "Bán hàng");
-}
-
 export function metricRate(direct?: number, count?: number, booked?: number) {
   return direct ?? (booked && count !== undefined && count <= booked ? count / booked * 100 : undefined);
+}
+
+export function breakdown(facts: NonNullable<ReportMetrics["facts"]>, filter: ReportFilter) {
+  const branches = new Map<string, Metrics>();
+  const timeline = new Map<string, Metrics>();
+  const heat = new Map<string, Metrics>();
+  const channels = new Map<string, Metrics>();
+  const groups = new Map<string, Metrics>();
+  const links = new Map<string, Fact | null>();
+  for (const fact of facts) {
+    if (fact.status !== "khach co den") continue;
+    for (const id of fact.orders ?? []) links.set(id, links.has(id) ? null : fact);
+  }
+
+  function add(map: Map<string, Metrics>, key: string, fact: Fact) {
+    const row = map.get(key) ?? {};
+    map.set(key, row);
+    if (fact.revenue !== undefined) {
+      row.revenue = (row.revenue ?? 0) + fact.revenue;
+      return;
+    }
+    row.booked = (row.booked ?? 0) + 1;
+    const arrived = fact.status === "khach co den";
+    row.attended = (row.attended ?? 0) + Number(arrived);
+    row.fresh = (row.fresh ?? 0) + Number(arrived && normalize(fact.group) === "khach moi");
+    row.returning = (row.returning ?? 0) + Number(arrived && normalize(fact.group) === "khach cu");
+    row.canceled = (row.canceled ?? 0) + Number(fact.status === "khach huy lich");
+    row.absent = (row.absent ?? 0) + Number(fact.status === "khach khong den");
+    row.pending = row.booked - row.attended - row.canceled - row.absent;
+  }
+
+  for (const fact of facts) {
+    const appointment = fact.id ? links.get(fact.id) : fact;
+    if (filter.group && !appointment) continue;
+    const source = appointment?.source ?? "Chưa ghép lịch";
+    const period = periodKey(fact.day, filter.period);
+    add(branches, fact.branch, fact);
+    add(timeline, period, fact);
+    add(heat, period + "|" + fact.branch, fact);
+    add(channels, source, fact);
+    add(groups, source + "|" + (appointment?.group ?? "—"), fact);
+  }
+  return { branches, timeline, heat, channels, groups };
 }

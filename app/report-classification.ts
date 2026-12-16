@@ -9,7 +9,7 @@ export type Classification = {
 };
 
 const dateHeaders = new Set([
-  "ngay", "ngay bao cao", "ngay hen", "ngay giao dich", "ngay ban hang",
+  "ngay", "ngay bao cao", "ngay hen", "ngay dat lich", "ngay giao dich", "ngay ban hang",
   "ngay hoa don", "ngay xuat don", "ngay lap don", "date", "report date",
   "appointment date", "transaction date", "invoice date",
 ]);
@@ -22,15 +22,15 @@ const periodNames: Record<string, ReportPeriod> = {
   thang: "Tháng", monthly: "Tháng", "bao cao thang": "Tháng",
 };
 
-function normalize(value: unknown) {
+export function normalize(value: unknown) {
   return typeof value === "string" ? value.normalize("NFD").replace(/\p{M}/gu, "")
     .toLowerCase().replace(/đ/g, "d").trim().replace(/\s+/g, " ") : "";
 }
 
-function dateKey(value: unknown): string | undefined {
+export function dateKey(value: unknown): string | undefined {
   if (value instanceof Date && Number.isFinite(value.getTime())) return value.toISOString().slice(0, 10);
   if (typeof value !== "string") return;
-  const text = value.trim();
+  const text = value.trim().replace(/^\d{1,2}:\d{2}(?::\d{2})?\s+/, "");
   const iso = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?=$|[T\s])/.exec(text);
   const vietnamese = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})(?=$|\s)/.exec(text);
   const parts = iso ? iso.slice(1) : vietnamese?.slice(1).reverse();
@@ -97,20 +97,24 @@ export function classifyRows(sheets: readonly (readonly (readonly unknown[])[])[
   return { start, end, note: "Khoảng ngày chưa đủ để xác định kỳ báo cáo." };
 }
 
+export async function readReportSheets(file: File): Promise<unknown[][][]> {
+  if (/\.xlsx$/i.test(file.name)) {
+    const { default: readWorkbook } = await import("read-excel-file/browser");
+    return (await readWorkbook(file)).map(({ data }) => data);
+  }
+  if (/\.csv$/i.test(file.name)) {
+    const { default: csv } = await import("papaparse");
+    const { data, errors } = csv.parse<string[]>(await file.text(), { skipEmptyLines: "greedy" });
+    if (errors.some(({ type }) => type === "Quotes")) throw new Error("CSV có lỗi định dạng.");
+    return [data];
+  }
+  throw new Error("Chọn CSV hoặc XLSX để đọc dữ liệu.");
+}
+
 export async function classifyFile(file: File): Promise<Classification> {
+  if (/\.xls$/i.test(file.name)) return { note: "XLS cần chọn kỳ thủ công hoặc chuyển sang XLSX." };
   try {
-    if (/\.xlsx$/i.test(file.name)) {
-      const { default: readWorkbook } = await import("read-excel-file/browser");
-      const sheets = await readWorkbook(file);
-      return classifyRows(sheets.map(({ data }) => data));
-    }
-    if (/\.csv$/i.test(file.name)) {
-      const { default: csv } = await import("papaparse");
-      const { data, errors } = csv.parse<string[]>(await file.text(), { skipEmptyLines: "greedy" });
-      if (errors.some(({ type }) => type === "Quotes")) return { note: "CSV có lỗi định dạng." };
-      return classifyRows([data]);
-    }
-    return { note: "XLS cần chọn kỳ thủ công hoặc chuyển sang XLSX." };
+    return classifyRows(await readReportSheets(file));
   } catch {
     return { note: "Không đọc được file. Kiểm tra định dạng hoặc chọn kỳ thủ công." };
   }

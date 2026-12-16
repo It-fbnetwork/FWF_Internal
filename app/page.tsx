@@ -1,7 +1,6 @@
 import Image from "next/image";
 import { ArrowUpRight } from "lucide-react";
-import Dashboard from "./dashboard";
-import DailyReports from "./daily-reports";
+import ReportWorkspace from "./report-workspace";
 
 export default function Home() {
   return (
@@ -19,8 +18,7 @@ export default function Home() {
         </div>
       </header>
       <main>
-        <Dashboard />
-        <DailyReports />
+        <ReportWorkspace />
       </main>
     </>
   );

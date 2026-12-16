@@ -17,9 +17,12 @@ function downloadFile({ file, name }: DailyReport) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export default function DailyReports() {
+export default function DailyReports({ reports, setReports, onViewReport }: {
+  reports: DailyReport[];
+  setReports: (reports: DailyReport[]) => void;
+  onViewReport: (report: DailyReport) => void;
+}) {
   const [database, setDatabase] = useState<IDBDatabase>();
-  const [reports, setReports] = useState<DailyReport[]>([]);
   const [view, setView] = useState<(typeof reportViews)[number]>("Tất cả");
   const [status, setStatus] = useState("");
   const [saving, setSaving] = useState(false);
@@ -53,7 +56,7 @@ export default function DailyReports() {
       active = false;
       db?.close();
     };
-  }, []);
+  }, [setReports]);
 
   async function upload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -78,6 +81,7 @@ export default function DailyReports() {
       input.value = "";
       const classified = entries.filter(({ classification }) => classification?.period).length;
       setView("Tất cả");
+      onViewReport(entries[0]);
       setStatus(`Đã lưu ${files.length} file. Tự phân loại ${classified} file. Chờ phân loại ${files.length - classified} file.`);
       try {
         setReports(await readReports(database));
@@ -140,9 +144,10 @@ export default function DailyReports() {
             <div>
               <button className="report-download" type="button" onClick={() => downloadFile(report)}>{report.name}</button>
               <p className="report-file-details">{report.kind} · {period ? "Báo cáo " + period.toLowerCase() : "Chờ phân loại"}{dateRange ? " · " + dateRange : ""}</p>
-              <small>{note ?? (report.classification ? "Chờ quy tắc phân tích" : "File này chưa được đọc để phân loại.")}</small>
+              <small>{note ?? (report.classification ? "" : "File này chưa được đọc để phân loại.")}</small>
             </div>
             <div className="report-file-actions">
+              <a href="#tong-quan" onClick={() => onViewReport(report)}>Xem chỉ số</a>
               {!report.classification && <button type="button" disabled={saving} onClick={() => updateClassification(report, () => classifyFile(report.file))}>Tự phân loại</button>}
               <label>
                 Kỳ báo cáo

@@ -1,0 +1,204 @@
+import { dateKey, normalize, readReportSheets } from "./report-classification";
+import type { DailyReport } from "./report-storage";
+
+export type Metrics = {
+  attended?: number;
+  fresh?: number;
+  returning?: number;
+  revenue?: number;
+  booked?: number;
+  canceled?: number;
+  attendanceRate?: number;
+  cancellationRate?: number;
+};
+
+export const sourceNames = ["Sale Online", "Cửa hàng", "App"] as const;
+export type ReportMetrics = { start?: string; end?: string; removed?: number; totals: Metrics; sources: Record<string, Metrics> };
+
+const fields: Record<keyof Metrics, string[]> = {
+  attended: ["luot khach thuc den", "luot thuc den", "thuc den"],
+  fresh: ["luot khach moi thuc den", "khach moi thuc den"],
+  returning: ["luot khach cu thuc den", "khach cu thuc den"],
+  booked: ["lich dat", "tong lich dat", "so lich dat", "tong so lich"],
+  canceled: ["huy", "lich huy", "so lich huy", "so lich bi huy"],
+  revenue: ["doanh thu thuc thu", "thuc thu", "doanh thu thuc thu (tm+ck+qt)", "tm+ck+qt"],
+  attendanceRate: ["ty le lich thuc den", "ty le den", "ty le thuc den"],
+  cancellationRate: ["ty le lich bi huy", "ty le huy"],
+};
+const metricKeys = Object.keys(fields) as (keyof Metrics)[];
+const totalLabels = new Set(["tong", "tong cong", "tong so", "toan chuoi", "tat ca kenh", "tat ca nguon", "grand total", "total"]);
+
+function numeric(value: unknown): number | undefined {
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (typeof value !== "string") return;
+  const text = value.trim().replace(/[\s₫đ]/gi, "");
+  if (/^-?\d+(?:[.,]\d+)?$/.test(text)) {
+    const literal = /^-?\d{1,3}\.\d{3}$/.test(text) ? text.replace(".", "") : text.replace(",", ".");
+    return Number(literal);
+  }
+  if (/^-?\d{1,3}(?:\.\d{3})+(?:,\d+)?$/.test(text)) return Number(text.replace(/\./g, "").replace(",", "."));
+  if (/^-?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(text)) return Number(text.replace(/,/g, ""));
+}
+
+function percentage(value: unknown) {
+  // XLSX percent-formatted cells arrive as fractions.
+  if (typeof value === "number") return value >= 0 && value <= 1 ? value * 100 : value <= 100 && value >= 0 ? value : undefined;
+  const parsed = numeric(typeof value === "string" ? value.replace(/%$/, "") : value);
+  return parsed !== undefined && parsed >= 0 && parsed <= 100 ? parsed : undefined;
+}
+
+function readSheet(rows: unknown[][], sales: boolean): ReportMetrics | undefined {
+  const keys = sales ? ["revenue"] as const : metricKeys.filter((key) => key !== "revenue");
+  const headerIndex = rows.findIndex((row) => {
+    const headings = row.map(normalize);
+    return keys.some((key) => fields[key].some((name) => headings.includes(name))) ||
+      (sales && ["tm", "ck", "qt"].every((name) => headings.includes(name)));
+  });
+  if (headerIndex < 0) return;
+  const headers = rows[headerIndex].map(normalize);
+  const sourceIndex = headers.findIndex((name) => ["nguon", "nguon khach", "nguon tao lich", "kenh"].includes(name));
+  const indices = new Map(keys.map((key) => [key, headers.findIndex((name) => fields[key].includes(name))]));
+  const payments = ["tm", "ck", "qt"].map((name) => headers.indexOf(name));
+  const mapped = rows.slice(headerIndex + 1).flatMap((row) => {
+    const metrics: Metrics = {};
+    for (const [key, index] of indices) {
+      const value = key.endsWith("Rate") ? percentage(row[index]) : numeric(row[index]);
+      if (value !== undefined && (key === "revenue" || value >= 0)) metrics[key] = value;
+    }
+    if (sales && metrics.revenue === undefined && payments.every((index) => index >= 0)) {
+      const values = payments.map((index) => numeric(row[index]));
+      if (values.every((value) => value !== undefined)) metrics.revenue = values.reduce((total, value) => total + value, 0);
+    }
+    if (!Object.keys(metrics).length) return [];
+    return [{ metrics, source: normalize(row[sourceIndex]), total: row.some((cell) => totalLabels.has(normalize(cell))) }];
+  });
+  const totalsRows = mapped.filter(({ total }) => total);
+  const detailRows = mapped.filter(({ total }) => !total);
+  const sources: Record<string, Metrics> = {};
+  for (const name of sourceNames) {
+    const matches = detailRows.filter(({ source }) => source === normalize(name));
+    if (matches.length === 1) sources[name] = matches[0].metrics;
+  }
+  const totals = totalsRows.length === 1 ? totalsRows[0].metrics : mapped.length === 1 && sourceIndex < 0 ? mapped[0].metrics : {};
+  // A sales export with TM, CK and QT on every line is additive in the absence of totals.
+  if (sales && !totalsRows.length && sourceIndex < 0 && payments.every((index) => index >= 0) &&
+      detailRows.length && detailRows.every(({ metrics }) => metrics.revenue !== undefined)) {
+    totals.revenue = detailRows.reduce((sum, { metrics }) => sum + (metrics.revenue ?? 0), 0);
+  }
+  return { totals, sources };
+}
+
+function readAppointments(rows: unknown[][]): ReportMetrics | undefined {
+  const headerIndex = rows.findIndex((row) => {
+    const labels = row.map(normalize);
+    return labels.includes("trang thai lich") && labels.some((label) => ["ma lich", "ma lich hen", "id lich"].includes(label));
+  });
+  if (headerIndex < 0) return;
+  const headers = rows[headerIndex].map(normalize);
+  const id = headers.findIndex((label) => ["ma lich", "ma lich hen", "id lich"].includes(label));
+  const status = headers.indexOf("trang thai lich");
+  const group = headers.findIndex((label) => ["trang thai khach", "trang thai khach hang", "nhom khach"].includes(label));
+  const source = headers.findIndex((label) => ["nguon", "nguon khach", "nguon tao lich"].includes(label));
+  const records = rows.slice(headerIndex + 1).filter((row) => row.some((cell) => cell != null && cell !== ""));
+  const ids = records.map((row) => String(row[id] ?? "").trim());
+  const statuses = ["khach co den", "khach huy lich", "khach khong den", "da xac nhan", "chua xac nhan"];
+  if (!records.length || ids.includes("") || new Set(ids).size !== ids.length ||
+      records.some((row) => !statuses.includes(normalize(row[status])))) return;
+
+  function countAppointments(entries: unknown[][]): Metrics {
+    const arrivals = entries.filter((row) => normalize(row[status]) === "khach co den");
+    const counts: Metrics = {
+      booked: entries.length,
+      attended: arrivals.length,
+      canceled: entries.filter((row) => normalize(row[status]) === "khach huy lich").length,
+    };
+    const customerGroups = arrivals.map((row) => normalize(row[group]));
+    if (group >= 0 && customerGroups.every((label) => label === "khach moi" || label === "khach cu")) {
+      counts.fresh = customerGroups.filter((label) => label === "khach moi").length;
+      counts.returning = arrivals.length - counts.fresh;
+    }
+    return counts;
+  }
+
+  const sources: Record<string, Metrics> = {};
+  for (const name of sourceNames) {
+    const entries = records.filter((row) => normalize(row[source]) === normalize(name));
+    if (entries.length) sources[name] = countAppointments(entries);
+  }
+  return { totals: countAppointments(records), sources };
+}
+
+const onlineTeam = new Set([
+  "Đào Thị Ngọc Giàu", "Đoàn Trương Hà Phương", "Hồ Phương Anh",
+  "Nguyễn Lý", "Nguyễn Võ Bảo Trân", "Võ Chí Tài",
+].map(normalize));
+
+function readFoxExport(sheet: unknown[][]): ReportMetrics | undefined {
+  const headerIndex = sheet.findIndex((row) => {
+    const labels = row.map(normalize);
+    return labels.includes("stt") && labels.includes("co so") &&
+      (labels.includes("ngay dat lich") || labels.includes("ma don hang"));
+  });
+  if (headerIndex < 0) return;
+  const headers = sheet[headerIndex].map(normalize);
+  const column = (label: string) => headers.indexOf(label);
+  const appointments = column("ngay dat lich") >= 0;
+  const rows = sheet.slice(headerIndex + 1).filter((row) => numeric(row[column("stt")]) !== undefined);
+  const dateIndex = column(appointments ? "ngay dat lich" : "ngay");
+  const dates = rows.map((row) => dateKey(row[dateIndex]));
+  if (!rows.length || dates.some((date) => !date)) return;
+  const sorted = [...dates].sort();
+  const range = { start: sorted[0], end: sorted.at(-1) };
+  if (!appointments) {
+    const payments = rows.map((row) => numeric(row[column("tm+ck+qt")]));
+    const ids = rows.map((row) => row[column("ma don hang")]);
+    if (ids.some((id) => !id) || new Set(ids).size !== rows.length ||
+        !payments.every((value) => value !== undefined)) return;
+    return { ...range, totals: { revenue: payments.reduce((sum, value) => sum + value, 0) }, sources: {} };
+  }
+  const statusIndex = column("trang thai");
+  const groupIndex = headers.lastIndexOf("trang thai");
+  if (statusIndex === groupIndex || column("nhan vien tao") < 0) return;
+  const entries = rows.map((row, index) => {
+    const creator = normalize(row[column("nhan vien tao")]);
+    const source = onlineTeam.has(creator) ? "Sale Online" : creator === "dat lich online" ? "App" : "Cửa hàng";
+    const phone = String(row[column("so dien thoai")] ?? "").replace(/\D/g, "");
+    const time = /^(\d{1,2}):(\d{2})/.exec(String(row[dateIndex]));
+    const key = JSON.stringify([phone, normalize(row[column("khach hang")]), row[column("co so")], dates[index]]);
+    const minute = time ? Number(time[1]) * 60 + Number(time[2]) : undefined;
+    return { source, key, minute, phone, status: row[statusIndex], group: row[groupIndex] };
+  });
+  const saleTimes = new Map<string, number[]>();
+  for (const entry of entries) {
+    if (entry.source !== "Sale Online" || !entry.phone || entry.minute === undefined) continue;
+    const times = saleTimes.get(entry.key) ?? [];
+    times.push(entry.minute);
+    saleTimes.set(entry.key, times);
+  }
+  const unique = entries.filter(({ source, minute, key }) =>
+    source !== "Cửa hàng" || minute === undefined ||
+    !saleTimes.get(key)?.some((time) => Math.abs(time - minute) <= 30),
+  );
+  const result = readAppointments([
+    ["Mã lịch", "Trạng thái lịch", "Nhóm khách", "Nguồn"],
+    ...unique.map((entry, index) => [index, entry.status, entry.group, entry.source]),
+  ]);
+  if (result) return { ...result, ...range, removed: entries.length - unique.length };
+}
+
+export function extractReportMetrics(sheets: unknown[][][], sales: boolean): ReportMetrics {
+  const results = sheets.flatMap((sheet) =>
+    readFoxExport(sheet) ?? readSheet(sheet, sales) ?? (!sales ? readAppointments(sheet) : undefined) ?? [],
+  );
+  const populated = results.filter(({ totals, sources }) => Object.keys(totals).length || Object.keys(sources).length);
+  if (populated.length !== 1) return { totals: {}, sources: {} };
+  return populated[0];
+}
+
+export async function loadReportMetrics(report: DailyReport): Promise<ReportMetrics> {
+  return extractReportMetrics(await readReportSheets(report.file), report.kind === "Bán hàng");
+}
+
+export function metricRate(direct?: number, count?: number, booked?: number) {
+  return direct ?? (booked && count !== undefined && count <= booked ? count / booked * 100 : undefined);
+}

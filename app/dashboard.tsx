@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import Image from "next/image";
 import { CalendarCheck, CalendarX, Footprints, UserPlus, Users, Wallet } from "lucide-react";
 
+import { metricRate, type ReportMetrics } from "./report-metrics";
+
 const emptyMessage = "Chưa có dữ liệu";
 
 const metrics = [
@@ -44,14 +46,26 @@ function EmptyTable({ columns }: { columns: string[] }) {
   </div>;
 }
 
-export default function Dashboard() {
+const numberFormat = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 });
+const display = (value: number | undefined, unit = "") => value === undefined ? emptyMessage : numberFormat.format(value) + unit;
+
+export default function Dashboard({ metrics: report, summary }: { metrics?: ReportMetrics; summary?: string }) {
+  const totals = report?.totals;
+  const values = [
+    display(totals?.attended),
+    display(totals?.fresh),
+    display(totals?.returning),
+    display(totals?.revenue, " ₫"),
+    display(metricRate(totals?.attendanceRate, totals?.attended, totals?.booked), "%"),
+    display(metricRate(totals?.cancellationRate, totals?.canceled, totals?.booked), "%"),
+  ];
   return (
     <section id="tong-quan" aria-labelledby="overview-title">
       <div className="report-intro">
         <div className="report-intro-copy">
           <p className="report-period">Báo cáo theo nguồn</p>
           <h1 id="overview-title">Khách hàng, doanh thu<br className="hero-break" /> &amp; tỷ lệ thực đến</h1>
-          <p className="report-summary">{emptyMessage}. <a href="#bao-cao">Tải báo cáo</a> để chuẩn bị phân tích.</p>
+          <p className="report-summary">{summary ?? <>{emptyMessage}. <a href="#bao-cao">Tải báo cáo</a> để chuẩn bị phân tích.</>}</p>
         </div>
         <div className="hero-brand" aria-hidden="true">
           <div className="hero-brand-disc">
@@ -60,19 +74,13 @@ export default function Dashboard() {
         </div>
       </div>
 
-      <fieldset className="filters panel report-filters" aria-label="Bộ lọc báo cáo" disabled>
-        {["Chi nhánh", "Kỳ báo cáo", "Nhóm khách"].map((label) => (
-          <label key={label}>{label}<select><option>{emptyMessage}</option></select></label>
-        ))}
-      </fieldset>
-
       <h2 className="metric-heading">Chỉ số chính</h2>
       <div className="metrics">
-        {metrics.map(({ label, icon: Icon }) => (
+        {metrics.map(({ label, icon: Icon }, index) => (
           <article className="metric" key={label}>
             <div className="metric-icon"><Icon size={17} aria-hidden="true" /></div>
             <span>{label}</span>
-            <p className="empty-value">{emptyMessage}</p>
+            <p className="empty-value">{values[index]}</p>
           </article>
         ))}
       </div>
@@ -83,7 +91,11 @@ export default function Dashboard() {
           {sources.map(({ label, color }) => (
             <article className="panel" key={label}>
               <h3 className="source-title"><i style={{ background: color }} />{label}</h3>
-              <p className="empty-report">{emptyMessage}</p>
+              {report?.sources[label]?.attended !== undefined && <p>Lượt thực đến · {display(report.sources[label].attended)}</p>}
+              {report?.sources[label]?.fresh !== undefined && <p>Mới {display(report.sources[label].fresh)} · Cũ {display(report.sources[label].returning)}</p>}
+              {report?.sources[label]?.revenue !== undefined && <p>Doanh thu thực thu · {display(report.sources[label].revenue, " ₫")}</p>}
+              {report?.sources[label]?.attended === undefined && report?.sources[label]?.revenue === undefined &&
+                <p className="empty-report">{emptyMessage}</p>}
             </article>
           ))}
         </div>

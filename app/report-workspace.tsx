@@ -59,17 +59,11 @@ function SelectedReport({ files, cumulative, children }: {
       }
       if (!active) return;
       const commissions = commissionIndex(commissionSheets);
-      if (commissionSheets.length) {
-        const { orders, online, days } = commissions;
-        const range = days.length ? dateLabel(days[0]) + " – " + dateLabel(days.at(-1)!) : "";
-        issues.push(`Hoa hồng ${range} · ${orders.size} mã đơn, trong đó ${online.size} mã thuộc Sale Online`);
-      }
       if (!cumulative) {
         setLoaded({ commissions, workbooks, issues });
         return;
       }
-      const { merged, repeats, skipped } = mergeExports(workbooks);
-      if (repeats) issues.push("Đã loại " + repeats + " dòng trùng giữa các báo cáo");
+      const { merged, skipped } = mergeExports(workbooks);
       if (skipped) issues.push("Bỏ qua " + skipped + " dòng hoặc trang tính không đủ thông tin. Chọn từng file để kiểm tra.");
       setLoaded({ commissions, workbooks: merged.map((sheet) => [sheet]), issues });
     }
@@ -79,18 +73,13 @@ function SelectedReport({ files, cumulative, children }: {
 
   const result = useMemo(() => {
       if (!loaded) return;
-      const metrics: ReportMetrics = { totals: {}, sources: {} };
+      const metrics: ReportMetrics = { totals: {}, sources: {}, onlineOrders: loaded.commissions.online };
       const issues = [...loaded.issues];
       loaded.workbooks.forEach((sheets, index) => {
         if (!sheets.length) return;
         const file = files[index] ?? files[0];
-        const { totals, sources, start, end, removed, facts } = extractReportMetrics(sheets, file.kind === "Bán hàng", filter);
+        const { totals, sources, facts } = extractReportMetrics(sheets, file.kind === "Bán hàng", filter);
         if (facts) metrics.facts = [...(metrics.facts ?? []), ...facts];
-        if (start && end) {
-          const label = totals.revenue === undefined ? "Lịch hẹn" : "Doanh thu";
-          issues.push(label + " " + dateLabel(start) + " – " + dateLabel(end));
-        }
-        if (removed) issues.push("Đã gộp " + removed + " lịch trùng với Sale");
         if (!facts && !Object.keys(totals).length && !Object.keys(sources).length) {
           if (filter.branch || filter.interval || filter.group) return;
           issues.push(`${cumulative ? "Báo cáo" : file.name} chưa có cột và dòng tổng hợp phù hợp để tính chỉ số.`);
@@ -100,14 +89,6 @@ function SelectedReport({ files, cumulative, children }: {
           metrics.sources[source] = { ...metrics.sources[source], ...values };
         }
       });
-      const sales = metrics.facts?.filter(fact => fact.id) ?? [];
-      if (sales.length) {
-        const { orders, online } = loaded.commissions;
-        metrics.onlineOrders = online;
-        const matched = sales.filter(sale => sale.id && orders.has(sale.id)).length;
-        issues.push(`Khớp hoa hồng ${matched}/${sales.length} đơn. Đơn không có hoa hồng Sale Online tính cho Cửa hàng.`);
-      }
-      if (filter.group) issues.push("Doanh thu nhóm chỉ gồm đơn ghép được với lịch thực đến.");
       return { metrics, issues };
   }, [loaded, files, cumulative, filter]);
 
@@ -134,7 +115,7 @@ function SelectedReport({ files, cumulative, children }: {
       options={options} filter={filter} onFilter={setFilter}
       metrics={result?.metrics}
       summary={result
-        ? result.issues.join(" · ") || (cumulative ? "Tổng hợp báo cáo" : files[0].name)
+        ? result.issues.join(" · ")
         : "Đang đọc dữ liệu báo cáo…"}
     />
   </>;

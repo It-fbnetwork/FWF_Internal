@@ -1,9 +1,22 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import Image from "next/image";
 import { CalendarCheck, CalendarX, Footprints, UserPlus, Users, Wallet } from "lucide-react";
 
 import { periods, type ReportPeriod } from "./report-classification";
 import { breakdown, type Metrics, metricRate, noFilter, periodLabel, type filterOptions, type ReportFilter, type ReportMetrics } from "./report-metrics";
+
+const branchLimit = 20;
+
+function BranchToggle({ count, expanded, onToggle }: { count: number; expanded: boolean; onToggle: () => void }) {
+  if (count <= branchLimit) return null;
+  return (
+    <div className="mt-4 flex justify-center">
+      <button type="button" aria-expanded={expanded} onClick={onToggle}>
+        {expanded ? "Thu gọn" : `Xem thêm ${count - branchLimit} cửa hàng`}
+      </button>
+    </div>
+  );
+}
 
 const emptyMessage = "Chưa có dữ liệu";
 
@@ -70,6 +83,15 @@ export default function Dashboard({ metrics: report, summary, filter = noFilter,
   const perVisit = (row: Metrics) => row.attended && row.revenue !== undefined ? fmt(row.revenue / row.attended / 1000) : "—";
   const rates = (row: Metrics) => [fmt(row.booked), fmt(row.attended), pct(row.attended, row.booked), fmt(row.canceled), pct(row.canceled, row.booked)];
   const maxVisits = Math.max(1, ...visits.map(([, row]) => row.attended ?? 0));
+  const [expanded, setExpanded] = useState(false);
+  const [comparisonExpanded, setComparisonExpanded] = useState(false);
+  const comparisonRows = [...data.branches].sort((a,b) => (b[1].attended ?? 0) - (a[1].attended ?? 0));
+  const visibleComparison = comparisonExpanded ? comparisonRows : comparisonRows.slice(0, branchLimit);
+  const heatRows = [...data.heat].sort((a,b) => (b[1].fresh ?? 0) - (a[1].fresh ?? 0));
+  // A branch can have several periods. Keep every period for each visible branch.
+  const heatBranches = [...new Set(heatRows.map(([key]) => key.split("|")[1]))];
+  const firstBranches = new Set(heatBranches.slice(0, branchLimit));
+  const visibleHeat = expanded ? heatRows : heatRows.filter(([key]) => firstBranches.has(key.split("|")[1]));
   const maxFresh = Math.max(1, ...Array.from(data.heat.values(), (row) => row.fresh ?? 0));
   const periodText = filter.interval ? periodLabel(filter.interval, filter.period) : "Tất cả";
   const sales = channels.filter(([, row]) => row.revenue !== undefined);
@@ -88,7 +110,7 @@ export default function Dashboard({ metrics: report, summary, filter = noFilter,
         <div className="report-intro-copy">
           <p className="report-period">Báo cáo theo nguồn</p>
           <h1 id="overview-title">Khách hàng, doanh thu<br className="hero-break" /> &amp; tỷ lệ thực đến</h1>
-          <p className="report-summary">{summary ?? <>{emptyMessage}. <a href="#bao-cao">Tải báo cáo</a> để chuẩn bị phân tích.</>}</p>
+          {summary !== "" && <p className="report-summary">{summary ?? <>{emptyMessage}. <a href="#bao-cao">Tải báo cáo</a> để chuẩn bị phân tích.</>}</p>}
         </div>
         <div className="hero-brand" aria-hidden="true">
           <div className="hero-brand-disc">
@@ -182,12 +204,13 @@ export default function Dashboard({ metrics: report, summary, filter = noFilter,
       </div>
       <Panel title="Bản đồ nhiệt chi nhánh">
         <Table columns={["Chi nhánh", filter.period, "Lượt khách mới", "Lượt thực đến", "Tỷ lệ đến", "Tỷ lệ hủy", "Doanh thu (tr)"]}
-          rows={[...data.heat].sort((a,b) => (b[1].fresh ?? 0) - (a[1].fresh ?? 0)).map(([key,row]) => {
+          rows={visibleHeat.map(([key,row]) => {
             const [period, branch] = key.split("|");
             return [branch, periodLabel(period,filter.period),
               <span key="fresh" className="heat-value" style={{backgroundColor: "rgba(238,103,48," + (row.fresh ?? 0) / maxFresh * 0.6 + ")"}}>{fmt(row.fresh)}</span>,
               fmt(row.attended), pct(row.attended,row.booked), pct(row.canceled,row.booked), money(row)];
           })} />
+        <BranchToggle count={heatBranches.length} expanded={expanded} onToggle={() => setExpanded(value => !value)} />
       </Panel>
       <section id="bang-so-lieu">
         <h2>Bảng số liệu</h2>
@@ -204,8 +227,9 @@ export default function Dashboard({ metrics: report, summary, filter = noFilter,
         <details className="panel" open>
           <summary>So sánh chi nhánh</summary>
           <Table columns={["Chi nhánh", "Nhóm", "Lịch đặt", "Thực đến", "Tỷ lệ đến", "Hủy", "Tỷ lệ hủy", "Doanh thu (tr)", "DT / lượt (nghìn)"]}
-            rows={[...data.branches].sort((a,b) => (b[1].attended ?? 0) - (a[1].attended ?? 0)).map(([name,row]) =>
+            rows={visibleComparison.map(([name,row]) =>
               [name, filter.group || "Tất cả", ...rates(row), money(row), perVisit(row)])} />
+          <BranchToggle count={comparisonRows.length} expanded={comparisonExpanded} onToggle={() => setComparisonExpanded(value => !value)} />
         </details>
       </section>
     </section>
